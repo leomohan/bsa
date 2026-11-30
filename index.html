@@ -101,6 +101,7 @@
   .chart-label { font-size:12px; color:var(--text2); margin-bottom:14px; font-weight:600; }
   .chart-wrap { position:relative; height:220px; }
   .tabs-row { display:flex; gap:6px; margin-bottom:1rem; flex-wrap:wrap; }
+  .rank-by-label { align-self:center; font-size:12px; color:var(--text3); margin-right:4px; }
   .tab-btn { font-size:12px; padding:6px 14px; border:1px solid var(--border); border-radius:20px; cursor:pointer; color:var(--text2); background:var(--bg2); font-family:'Source Sans 3',sans-serif; font-weight:500; transition:all .15s; }
   .tab-btn:hover { border-color:var(--border2); color:var(--text); }
   .tab-btn.active { background:var(--accent); color:#fff; border-color:var(--accent); }
@@ -217,10 +218,15 @@
       <div class="chart-card"><div class="chart-label">D2D — top distributors (units)</div><div id="d2d-distributors" class="region-list"></div></div>
     </div>
     <div class="section-title">Title Rankings</div>
-    <div class="tabs-row">
+    <div class="tabs-row" id="rank-tabs">
       <button class="tab-btn active" onclick="showTable('paid')">Top 20 paid titles</button>
       <button class="tab-btn" onclick="showTable('free')">Free downloads</button>
       <button class="tab-btn" onclick="showTable('kenp')">Top KENP reads</button>
+    </div>
+    <div class="tabs-row" id="paid-sort-controls" aria-label="Rank paid titles by">
+      <span class="rank-by-label">Rank paid titles by:</span>
+      <button class="tab-btn active" onclick="showTable('paid','revenue')">Revenue (USD)</button>
+      <button class="tab-btn" onclick="showTable('paid','units')">Paid units</button>
     </div>
     <div class="chart-card table-wrap" id="table-container"></div>
     <div style="margin-top:2rem;font-size:11px;color:var(--text3);text-align:center;padding-bottom:1rem">
@@ -606,7 +612,7 @@ function buildDashboard(revenue){
     const d2d=d2dPaidByTitle[title]||0,kdp=kdpPaidByTitle[title]||0;
     paidTitles[title]={d2d,kdp,paid:d2d+kdp,revenue:revenueByTitle[title]||0,plat:d2d&&kdp?'Both':d2d?'D2D':'KDP'};
   });
-  const top20Paid=Object.entries(paidTitles).filter(([,data])=>data.paid>0).sort((a,b)=>b[1].paid-a[1].paid).slice(0,20);
+  const rankedPaidTitles=Object.entries(paidTitles).filter(([,data])=>data.paid>0);
   const freeTitles={};
   [...new Set([...Object.keys(d2dFreeTotals),...Object.keys(kdpFreeTotals)])].forEach(title=>{
     const d2d=d2dFreeTotals[title]||0,kdp=kdpFreeTotals[title]||0;
@@ -644,7 +650,7 @@ function buildDashboard(revenue){
   }
   renderRegions('d2d-countries',d2dCD,'#2c5f8a');
   renderRegions('d2d-distributors',d2dDD,'#1f7a60');
-  window._dashData={top20Paid,topFree,topKenp};
+  window._dashData={rankedPaidTitles,topFree,topKenp};
   showTable('paid');
 
   const allDates=[...D2D.map(row=>fieldValue(row,['Start Date'])),...D2D.map(row=>fieldValue(row,['End Date']))].filter(Boolean).sort();
@@ -654,12 +660,19 @@ function buildDashboard(revenue){
 }
 
 // ══ TABLE ═══════════════════════════════════════════════
-function showTable(tab){
-  document.querySelectorAll('.tab-btn').forEach((button,index)=>button.classList.toggle('active',['paid','free','kenp'][index]===tab));
-  const {top20Paid,topFree,topKenp}=window._dashData||{};
+let paidSort='revenue';
+function showTable(tab,sortBy){
+  if(tab==='paid'&&sortBy) paidSort=sortBy;
+  document.querySelectorAll('#rank-tabs .tab-btn').forEach((button,index)=>button.classList.toggle('active',['paid','free','kenp'][index]===tab));
+  document.querySelectorAll('#paid-sort-controls .tab-btn').forEach((button,index)=>button.classList.toggle('active',['revenue','units'][index]===paidSort));
+  document.getElementById('paid-sort-controls').style.display=tab==='paid'?'flex':'none';
+  const {rankedPaidTitles,topFree,topKenp}=window._dashData||{};
   const el=document.getElementById('table-container');
   if(tab==='paid'){
-    if(!top20Paid?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No paid sales data found.</div>';return;}
+    if(!rankedPaidTitles?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No paid sales data found.</div>';return;}
+    const top20Paid=[...rankedPaidTitles].sort((a,b)=>paidSort==='revenue'?
+      (b[1].revenue-a[1].revenue)||(b[1].paid-a[1].paid):
+      (b[1].paid-a[1].paid)||(b[1].revenue-a[1].revenue)).slice(0,20);
     const max=top20Paid[0][1].paid;
     el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Paid units (D2D / KDP / total)</th><th style="text-align:right">Revenue (USD)</th></tr></thead><tbody>${
       top20Paid.map(([title,data],index)=>`<tr><td>${index+1}</td><td class="title-cell">${escapeHTML(title)}<span class="platform-pill pill-${data.plat==='Both'?'both':data.plat.toLowerCase()}">${data.plat}</span></td><td><span class="genre-pill">${escapeHTML(classifyGenre(title))}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(data.paid/max*56)}px;background:#2c5f8a"></span>${data.d2d} / ${data.kdp} / ${data.paid}</td><td class="num">$${data.revenue.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>`).join('')
