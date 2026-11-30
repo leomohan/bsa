@@ -85,7 +85,7 @@
   .reset-btn { background:var(--bg3); color:var(--text2); border:1px solid var(--border); }
   .reset-btn:hover { background:#ddd9d0; color:var(--text); }
   .dash-body { padding:2rem; max-width:1200px; margin:0 auto; }
-  .metrics-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:2rem; }
+  .metrics-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:2rem; }
   .metric-card { background:var(--bg2); border:1px solid var(--border); border-radius:10px; padding:1.25rem 1.5rem; border-top:3px solid var(--border); }
   .metric-card.c-blue  { border-top-color:var(--blue); }
   .metric-card.c-teal  { border-top-color:var(--teal); }
@@ -127,6 +127,8 @@
   .region-fill { height:5px; border-radius:3px; }
   .region-num { font-size:13px; color:var(--text); font-weight:600; min-width:32px; text-align:right; }
   .error-box { background:rgba(150,32,32,.07); border:1px solid rgba(150,32,32,.25); border-radius:8px; padding:12px 16px; font-size:13px; color:#962020; margin-bottom:1rem; }
+  .warning-box { background:rgba(138,92,30,.08); border:1px solid rgba(138,92,30,.25); border-radius:8px; padding:10px 14px; font-size:12px; color:var(--amber); margin-bottom:1rem; }
+  .fx-note { font-size:12px; color:var(--text3); margin:-1rem 0 1.5rem; }
   #pdf-overlay { display:none; position:fixed; inset:0; background:rgba(245,243,238,.88); backdrop-filter:blur(6px); z-index:9999; align-items:center; justify-content:center; flex-direction:column; gap:16px; }
   #pdf-overlay.active { display:flex; }
   .pdf-spinner { width:40px; height:40px; border:3px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
@@ -137,6 +139,7 @@
     .charts-grid,.two-col { grid-template-columns:1fr; }
     .dash-header { flex-wrap:wrap; gap:8px; }
   }
+  @media (max-width:440px) { .metrics-grid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -168,6 +171,7 @@
       Analyse &amp; Build Dashboard
     </button>
   </div>
+  <div id="upload-error" style="width:100%;max-width:560px;margin-top:1rem"></div>
   <div class="upload-hint">Formats: D2D Sales CSV &nbsp;·&nbsp; KDP KENP / Orders Excel (.xlsx)<br>All processing is local — no data leaves your computer.</div>
 </div>
 
@@ -190,15 +194,18 @@
   <div class="dash-body" id="pdf-content">
     <div id="error-area"></div>
     <div class="metrics-grid">
-      <div class="metric-card c-blue"><div class="metric-label">Total units sold</div><div class="metric-value" id="m-total">—</div><div class="metric-sub">Paid copies, all platforms</div></div>
-      <div class="metric-card c-teal"><div class="metric-label">D2D units</div><div class="metric-value" id="m-d2d">—</div><div class="metric-sub" id="m-d2d-sub">distributors · countries</div></div>
-      <div class="metric-card c-amber"><div class="metric-label">KDP units</div><div class="metric-value" id="m-kdp">—</div><div class="metric-sub" id="m-kdp-sub">marketplaces</div></div>
+      <div class="metric-card c-blue"><div class="metric-label">Paid units</div><div class="metric-value" id="m-total">—</div><div class="metric-sub">Paid copies, all platforms</div></div>
+      <div class="metric-card c-amber"><div class="metric-label">Free downloads</div><div class="metric-value" id="m-free">—</div><div class="metric-sub">Free copies, all platforms</div></div>
+      <div class="metric-card c-teal"><div class="metric-label">Publisher revenue (USD)</div><div class="metric-value" id="m-revenue">—</div><div class="metric-sub">KDP royalties + D2D share</div></div>
+      <div class="metric-card c-teal"><div class="metric-label">D2D paid units</div><div class="metric-value" id="m-d2d">—</div><div class="metric-sub" id="m-d2d-sub">distributors · countries</div></div>
+      <div class="metric-card c-amber"><div class="metric-label">KDP paid units</div><div class="metric-value" id="m-kdp">—</div><div class="metric-sub" id="m-kdp-sub">marketplaces</div></div>
       <div class="metric-card c-purple"><div class="metric-label">KENP pages read</div><div class="metric-value" id="m-kenp">—</div><div class="metric-sub">Kindle Unlimited reads</div></div>
     </div>
+    <div class="fx-note" id="fx-note"></div>
     <div class="section-title">Genre &amp; Revenue</div>
     <div class="charts-grid">
       <div class="chart-card"><div class="chart-label">Sales by genre — D2D vs KDP (units)</div><div class="chart-wrap"><canvas id="genreChart"></canvas></div></div>
-      <div class="chart-card"><div class="chart-label">KDP royalty earnings by genre (USD)</div><div class="chart-wrap"><canvas id="revenueChart"></canvas></div></div>
+      <div class="chart-card"><div class="chart-label">Publisher revenue by genre (USD)</div><div class="chart-wrap"><canvas id="revenueChart"></canvas></div></div>
     </div>
     <div class="section-title">Platform &amp; Region</div>
     <div class="charts-grid">
@@ -302,13 +309,150 @@ function readXLSX(f){
 }
 
 // ══ DATA ════════════════════════════════════════════════
-let D2D=[],KDP_EBOOK=[],KDP_ORDERS=[],KDP_KENP=[],KDP_ORDERS_PLACED=[];
+let D2D=[],KDP_EBOOK=[],KDP_ORDERS=[],KDP_KENP=[],KDP_KENP_LEGACY=[],KDP_ORDERS_PLACED=[],KDP_PRINT_ROYALTY=[],KDP_PRINT_ORDERS=[];
 let charts=[];
+
+const num=v=>{
+  if(typeof v==='number') return Number.isFinite(v)?v:0;
+  const s=String(v??'').trim();
+  if(!s) return 0;
+  const negative=/^\(.*\)$/.test(s);
+  const n=Number(s.replace(/,/g,'').replace(/[^\d.eE+-]/g,''));
+  return Number.isFinite(n)?(negative?-n:n):0;
+};
+const hasValue=v=>v!==undefined&&v!==null&&String(v).trim()!=='';
+const normalizeKey=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function fieldName(row,candidates){
+  const keys=Object.keys(row||{});
+  for(const candidate of candidates){
+    const wanted=normalizeKey(candidate);
+    const exact=keys.find(k=>normalizeKey(k)===wanted);
+    if(exact) return exact;
+  }
+  return null;
+}
+function fieldValue(row,candidates){
+  const key=fieldName(row,candidates);
+  return key?row[key]:undefined;
+}
+function escapeHTML(value){
+  return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function uniqueRows(rows,signature){
+  const seen=new Set();
+  return rows.filter(row=>{
+    const key=signature(row);
+    if(seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function orderSignature(row){
+  const free=num(fieldValue(row,['Free Units','Free Units Ordered']));
+  const paid=fieldValue(row,['Paid Units']);
+  const ordered=fieldValue(row,['Units Ordered','Net Units Sold']);
+  const paidUnits=hasValue(paid)?num(paid):hasValue(ordered)?Math.max(0,num(ordered)-free):null;
+  const format=String(fieldValue(row,['Format','Book Format','Product Type'])||'').toLowerCase();
+  const family=/paperback|hardcover|print/.test(format)?'print':'ebook';
+  return JSON.stringify([
+    fieldValue(row,['Title']),fieldValue(row,['Date','Order Date']),fieldValue(row,['Marketplace']),
+    family,free,paidUnits
+  ]);
+}
+function kenpPages(row){
+  const total=fieldValue(row,['Total Kindle+ Pages Read and Listened']);
+  if(hasValue(total)) return num(total);
+  const read=fieldValue(row,['Kindle+ Pages Read']);
+  const listened=fieldValue(row,['Kindle+ Pages Listened']);
+  if(hasValue(read)||hasValue(listened)) return num(read)+num(listened);
+  return num(fieldValue(row,['Kindle Edition Normalized Page (KENP) Read']));
+}
+function dedupKenp(rows){
+  return uniqueRows(rows,row=>JSON.stringify([
+    fieldValue(row,['Title']),fieldValue(row,['Date','KENP Read Date']),fieldValue(row,['Marketplace']),kenpPages(row)
+  ]));
+}
+function kenpIdentity(row){
+  return JSON.stringify([fieldValue(row,['Title']),fieldValue(row,['Date','KENP Read Date']),fieldValue(row,['Marketplace'])]);
+}
+function printRoyaltyUnits(row){
+  return num(fieldValue(row,['Net Units Sold','Units Sold','Paid Units']));
+}
+function d2dPrice(row){
+  const candidates=['Transaction Price','Sale Price','Unit Price','Retail Price','Price','List Price'];
+  const exact=fieldName(row,candidates);
+  if(exact) return {column:true,present:hasValue(row[exact]),value:num(row[exact])};
+  const fallback=Object.keys(row||{}).find(key=>/price/i.test(key));
+  return fallback?{column:true,present:hasValue(row[fallback]),value:num(row[fallback])}:{column:false,present:false,value:0};
+}
+function d2dRevenue(row){
+  const usd=fieldValue(row,['Publisher Share USD (estimated)','Publisher Share USD Estimated']);
+  if(hasValue(usd)) return {amount:num(usd),currency:'USD'};
+  const local=fieldValue(row,['Publisher Share (local currency)','Publisher Share in Local Currency','Publisher Share Local','Local Publisher Share','Publisher Share']);
+  if(!hasValue(local)) return null;
+  const currency=fieldValue(row,['Currency','Transaction Currency']);
+  if(!hasValue(currency)) throw new Error('D2D has publisher-share amounts without a currency code. Add the Currency column or use the USD-estimated share column.');
+  return {amount:num(local),currency:String(currency).trim().toUpperCase()};
+}
+function royaltyRevenue(row){
+  const amount=fieldValue(row,['Royalty']);
+  if(!hasValue(amount)) return null;
+  const currency=fieldValue(row,['Currency']);
+  if(!hasValue(currency)) throw new Error(`KDP royalty row for “${fieldValue(row,['Title'])||'Untitled'}” is missing its Currency code.`);
+  return {amount:num(amount),currency:String(currency).trim().toUpperCase()};
+}
+async function normalizeRevenueToUSD(){
+  const items=[];
+  const royaltyRows=[
+    ...uniqueRows(KDP_EBOOK,row=>JSON.stringify([
+      fieldValue(row,['Title']),fieldValue(row,['Marketplace']),fieldValue(row,['Royalty Date']),
+      fieldValue(row,['Net Units Sold']),fieldValue(row,['Royalty']),fieldValue(row,['Currency'])
+    ])),
+    ...uniqueRows(KDP_PRINT_ROYALTY,row=>JSON.stringify([
+      fieldValue(row,['Title']),fieldValue(row,['Marketplace']),fieldValue(row,['Royalty Date']),
+      fieldValue(row,['Net Units Sold']),fieldValue(row,['Royalty']),fieldValue(row,['Currency'])
+    ]))
+  ];
+  royaltyRows.forEach(row=>{
+    const revenue=royaltyRevenue(row);
+    if(revenue) items.push({title:fieldValue(row,['Title'])||'Untitled',...revenue});
+  });
+  D2D.forEach(row=>{
+    const revenue=d2dRevenue(row);
+    if(revenue) items.push({title:fieldValue(row,['Title'])||'Untitled',...revenue});
+  });
+  const currencies=[...new Set(items.map(item=>item.currency).filter(currency=>currency!=='USD'))];
+  if(!currencies.length) return {items:items.map(item=>({...item,usd:item.amount})),date:null};
+
+  let response;
+  try{
+    response=await fetch('https://api.frankfurter.dev/v1/latest?base=USD');
+  }catch(err){
+    throw new Error(`Could not fetch live exchange rates from Frankfurter. Connect to the internet and retry. (${err.message})`);
+  }
+  if(!response.ok) throw new Error(`Frankfurter exchange-rate request failed (HTTP ${response.status}). Revenue totals were not calculated.`);
+  const data=await response.json();
+  const rates={USD:1,...data.rates};
+  const unsupported=currencies.filter(currency=>!Number.isFinite(rates[currency])||rates[currency]<=0);
+  if(unsupported.length) throw new Error(`Frankfurter does not provide rates for: ${unsupported.join(', ')}. Revenue totals were not calculated; check the currency codes in the uploaded reports.`);
+  return {
+    items:items.map(item=>({...item,usd:item.amount/rates[item.currency]})),
+    date:data.date||'latest available'
+  };
+}
+function sheetRows(sheets,name){
+  const key=Object.keys(sheets).find(sheet=>sheet.trim().toLowerCase()===name.toLowerCase());
+  return key?sheets[key]:[];
+}
+function resetAnalysisData(){
+  D2D=[];KDP_EBOOK=[];KDP_ORDERS=[];KDP_KENP=[];KDP_KENP_LEGACY=[];KDP_ORDERS_PLACED=[];KDP_PRINT_ROYALTY=[];KDP_PRINT_ORDERS=[];
+}
 
 async function runAnalysis(){
   const btn=document.getElementById('analyseBtn');
   btn.disabled=true; btn.textContent='Processing…';
-  D2D=[]; KDP_EBOOK=[]; KDP_ORDERS=[]; KDP_KENP=[]; KDP_ORDERS_PLACED=[];
+  resetAnalysisData();
+  document.getElementById('upload-error').innerHTML='';
   const n=Math.max(1,parseInt(document.getElementById('fileCount').value)||2);
   try{
     for(let i=0;i<n;i++){
@@ -320,157 +464,217 @@ async function runAnalysis(){
       if(plat==='d2d'||(plat==='auto'&&isCSV)){
         D2D.push(...await readCSV(f));
       }else if(plat==='kdp'||(plat==='auto'&&isXLSX)){
-        const sh=await readXLSX(f);
-        if(sh['eBook Royalty']) KDP_EBOOK.push(...sh['eBook Royalty']);
-        if(sh['Orders Processed']) KDP_ORDERS.push(...sh['Orders Processed']);
-        if(sh['KENP Read']) KDP_KENP.push(...sh['KENP Read']);
-        if(sh['eBook Orders Placed']) KDP_ORDERS_PLACED.push(...sh['eBook Orders Placed']);
+        const sheets=await readXLSX(f);
+        KDP_EBOOK.push(...sheetRows(sheets,'eBook Royalty'));
+        KDP_ORDERS.push(...sheetRows(sheets,'Orders Processed'));
+        KDP_KENP.push(...sheetRows(sheets,'KENP'));
+        KDP_KENP_LEGACY.push(...sheetRows(sheets,'KENP Read'));
+        KDP_ORDERS_PLACED.push(...sheetRows(sheets,'eBook Orders Placed'));
+        KDP_PRINT_ROYALTY.push(...sheetRows(sheets,'Paperback Royalty'),...sheetRows(sheets,'Hardcover Royalty'));
+        KDP_PRINT_ORDERS.push(...sheetRows(sheets,'Orders Processed'));
       }
     }
-    buildDashboard();
+    if(D2D.some(row=>num(fieldValue(row,['Net Unit Sales']))>0)&&!D2D.some(row=>d2dPrice(row).column)){
+      throw new Error('D2D sales rows have no recognizable transaction-price column. Include a Sale Price, Transaction Price, Unit Price, Retail Price, Price, or List Price field so free downloads can be separated from paid units.');
+    }
+    const revenue=await normalizeRevenueToUSD();
+    buildDashboard(revenue);
   }catch(err){
     btn.disabled=false;
     btn.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Analyse &amp; Build Dashboard';
-    document.getElementById('error-area').innerHTML=`<div class="error-box">Error reading files: ${err.message}</div>`;
-    document.getElementById('upload-screen').style.display='none';
-    document.getElementById('dashboard-screen').style.display='block';
+    document.getElementById('upload-error').innerHTML=`<div class="error-box">Analysis could not be completed: ${escapeHTML(err.message)}</div>`;
+    document.getElementById('upload-screen').style.display='flex';
+    document.getElementById('dashboard-screen').style.display='none';
   }
 }
 
-const num=v=>parseFloat(v)||0;
-function dedup(arr,keys){
-  const seen=new Set();
-  return arr.filter(r=>{const k=keys.map(k=>r[k]).join('|');if(seen.has(k))return false;seen.add(k);return true;});
-}
+function buildDashboard(revenue){
+  const d2dRows=D2D.filter(row=>num(fieldValue(row,['Net Unit Sales']))>0);
+  const d2dPaid=d2dRows.filter(row=>{
+    const price=d2dPrice(row);
+    return price.present&&price.value>0;
+  });
+  const d2dFree=d2dRows.filter(row=>{
+    const price=d2dPrice(row);
+    return price.present&&price.value===0;
+  });
+  const d2dUnknownUnits=d2dRows.reduce((sum,row)=>{
+    const price=d2dPrice(row);
+    return sum+(!price.present||price.value<0?num(fieldValue(row,['Net Unit Sales'])):0);
+  },0);
+  const kdpEbook=uniqueRows(KDP_EBOOK.filter(row=>num(fieldValue(row,['Net Units Sold']))>0),row=>JSON.stringify([
+    fieldValue(row,['Title']),fieldValue(row,['Marketplace']),fieldValue(row,['Royalty Date']),fieldValue(row,['Net Units Sold']),
+    fieldValue(row,['Royalty']),fieldValue(row,['Currency'])
+  ]));
+  const kdpOrders=uniqueRows([...KDP_ORDERS,...KDP_ORDERS_PLACED],orderSignature);
+  const currentKenpIds=new Set(KDP_KENP.map(kenpIdentity));
+  const kdpKenp=dedupKenp([...KDP_KENP,...KDP_KENP_LEGACY.filter(row=>!currentKenpIds.has(kenpIdentity(row)))]);
+  const printRoyaltyRows=uniqueRows(KDP_PRINT_ROYALTY.filter(row=>printRoyaltyUnits(row)>0),row=>JSON.stringify([
+    fieldValue(row,['Title']),fieldValue(row,['Marketplace']),fieldValue(row,['Royalty Date']),fieldValue(row,['Net Units Sold']),
+    fieldValue(row,['Royalty']),fieldValue(row,['Currency'])
+  ]));
+  const printOrders=KDP_PRINT_ORDERS.filter(row=>/paperback|hardcover|print/i.test(String(fieldValue(row,['Format','Book Format','Product Type'])||'')));
+  const printOrderUnits=printOrders.map(row=>{
+    const paid=fieldValue(row,['Paid Units']);
+    const ordered=fieldValue(row,['Units Ordered','Net Units Sold','Units Sold']);
+    const free=fieldValue(row,['Free Units','Free Units Ordered']);
+    const units=hasValue(paid)?num(paid):hasValue(ordered)?Math.max(0,num(ordered)-num(free)):0;
+    return {...row,_paidUnits:units};
+  }).filter(row=>row._paidUnits>0);
+  const kdpPrint=printRoyaltyRows.length?printRoyaltyRows.map(row=>({...row,_paidUnits:printRoyaltyUnits(row)})):
+    uniqueRows(printOrderUnits,row=>JSON.stringify([fieldValue(row,['Title']),fieldValue(row,['Date','Order Date']),fieldValue(row,['Marketplace']),fieldValue(row,['Format','Book Format','Product Type']),row._paidUnits]));
+  const kdpPaid=[...kdpEbook,...kdpPrint];
+  const d2dPaidTotal=d2dPaid.reduce((sum,row)=>sum+num(fieldValue(row,['Net Unit Sales'])),0);
+  const kdpPaidTotal=kdpPaid.reduce((sum,row)=>sum+num(row._paidUnits??fieldValue(row,['Net Units Sold'])),0);
+  const d2dFreeTotals={};
+  d2dFree.forEach(row=>{
+    const title=fieldValue(row,['Title'])||'Untitled';
+    d2dFreeTotals[title]=(d2dFreeTotals[title]||0)+num(fieldValue(row,['Net Unit Sales']));
+  });
+  const kdpFreeTotals={};
+  kdpOrders.forEach(row=>{
+    const title=fieldValue(row,['Title'])||'Untitled';
+    const free=num(fieldValue(row,['Free Units','Free Units Ordered']));
+    if(free>0) kdpFreeTotals[title]=(kdpFreeTotals[title]||0)+free;
+  });
+  const d2dPaidByTitle={};
+  d2dPaid.forEach(row=>{
+    const title=fieldValue(row,['Title'])||'Untitled';
+    d2dPaidByTitle[title]=(d2dPaidByTitle[title]||0)+num(fieldValue(row,['Net Unit Sales']));
+  });
+  const kdpPaidByTitle={};
+  kdpPaid.forEach(row=>{
+    const title=fieldValue(row,['Title'])||'Untitled';
+    kdpPaidByTitle[title]=(kdpPaidByTitle[title]||0)+num(row._paidUnits??fieldValue(row,['Net Units Sold']));
+  });
+  const revenueByTitle={};
+  let revenueTotal=0;
+  revenue.items.forEach(item=>{
+    revenueByTitle[item.title]=(revenueByTitle[item.title]||0)+item.usd;
+    revenueTotal+=item.usd;
+  });
+  const kenpTotal=kdpKenp.reduce((sum,row)=>sum+kenpPages(row),0);
 
-function buildDashboard(){
-  const d2dPaid=D2D.filter(r=>num(r['Net Unit Sales'])>0);
-  const kdpEbook=dedup(KDP_EBOOK.filter(r=>num(r['Net Units Sold'])>0),['Title','Marketplace','Royalty Date']);
-  const kdpOrders=dedup([...KDP_ORDERS,...KDP_ORDERS_PLACED],['Title','Date','Marketplace']);
-  const kdpKenp=dedup(KDP_KENP,['Title','Date','Marketplace']);
-
-  function groupSum(arr,kf,vf){
-    const m={};
-    arr.forEach(r=>{const k=r[kf]||'Unknown';m[k]=(m[k]||0)+num(r[vf]);});
-    return Object.entries(m).sort((a,b)=>b[1]-a[1]);
+  function groupSum(rows,keyFn,valueFn){
+    const totals={};
+    rows.forEach(row=>{
+      const key=keyFn(row)||'Unknown';
+      totals[key]=(totals[key]||0)+valueFn(row);
+    });
+    return Object.entries(totals).sort((a,b)=>b[1]-a[1]);
   }
-
-  const d2dTotal=d2dPaid.reduce((s,r)=>s+num(r['Net Unit Sales']),0);
-  const kdpTotal=kdpEbook.reduce((s,r)=>s+num(r['Net Units Sold']),0);
-  const kenpTotal=kdpKenp.reduce((s,r)=>s+num(r['Kindle Edition Normalized Page (KENP) Read']),0);
-  const d2dCountries=new Set(d2dPaid.map(r=>r['Country'])).size;
-  const d2dDists=new Set(d2dPaid.map(r=>r['Distributor'])).size;
-  const kdpMkts=new Set(kdpEbook.map(r=>r['Marketplace'])).size;
-
-  document.getElementById('m-total').textContent=(d2dTotal+kdpTotal).toLocaleString();
-  document.getElementById('m-d2d').textContent=d2dTotal.toLocaleString();
+  const d2dCountries=new Set(d2dRows.map(row=>fieldValue(row,['Country'])).filter(Boolean)).size;
+  const d2dDists=new Set(d2dRows.map(row=>fieldValue(row,['Distributor'])).filter(Boolean)).size;
+  const kdpMkts=new Set(kdpPaid.map(row=>fieldValue(row,['Marketplace'])).filter(Boolean)).size;
+  document.getElementById('m-total').textContent=(d2dPaidTotal+kdpPaidTotal).toLocaleString();
+  document.getElementById('m-free').textContent=(Object.values(d2dFreeTotals).reduce((a,b)=>a+b,0)+Object.values(kdpFreeTotals).reduce((a,b)=>a+b,0)).toLocaleString();
+  document.getElementById('m-revenue').textContent='$'+revenueTotal.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  document.getElementById('m-d2d').textContent=d2dPaidTotal.toLocaleString();
   document.getElementById('m-d2d-sub').textContent=`${d2dDists} distributor${d2dDists!==1?'s':''} · ${d2dCountries} countries`;
-  document.getElementById('m-kdp').textContent=kdpTotal.toLocaleString();
+  document.getElementById('m-kdp').textContent=kdpPaidTotal.toLocaleString();
   document.getElementById('m-kdp-sub').textContent=`${kdpMkts} marketplace${kdpMkts!==1?'s':''}`;
   document.getElementById('m-kenp').textContent=Math.round(kenpTotal).toLocaleString();
+  document.getElementById('error-area').innerHTML=d2dUnknownUnits?
+    `<div class="warning-box">${d2dUnknownUnits.toLocaleString()} D2D units had a missing or invalid transaction price and were excluded from paid/free counts. Check the source report before interpreting unit rankings.</div>`:'';
+  document.getElementById('fx-note').textContent=revenue.date?
+    `Non-USD revenue converted to USD using Frankfurter reference rates (base USD), latest available rate date: ${revenue.date}.`:
+    revenue.items.length?'No currency conversion was required; all reported revenue amounts were already in USD.':'No revenue rows were found; the USD revenue total is zero.';
 
   const genreLabels=['AI/LLM Tools','Cybersecurity','Tech/Dev Tools','Enterprise Tech','Design/Productivity','Career/Business','Personal Finance','Spirituality/Culture','Fiction/Humor','Other'];
-  function genreSum(arr,vf){
-    const m={};
-    arr.forEach(r=>{const g=classifyGenre(r['Title']||'');m[g]=(m[g]||0)+num(r[vf]);});
-    return genreLabels.map(l=>m[l]||0);
-  }
-  const d2dG=genreSum(d2dPaid,'Net Unit Sales');
-  const kdpG=genreSum(kdpEbook,'Net Units Sold');
-  const kdpR=genreSum(kdpEbook,'Royalty');
-  const nzI=genreLabels.map((l,i)=>(d2dG[i]+kdpG[i])>0?i:-1).filter(i=>i>=0);
-  const glF=nzI.map(i=>genreLabels[i]);
-  const d2dGF=nzI.map(i=>d2dG[i]);
-  const kdpGF=nzI.map(i=>kdpG[i]);
-  const kdpRF=nzI.map(i=>kdpR[i]);
+  const genreTotals=(rows,valueFn)=>{
+    const totals={};
+    rows.forEach(row=>{
+      const genre=classifyGenre(row.title||fieldValue(row,['Title'])||'');
+      totals[genre]=(totals[genre]||0)+valueFn(row);
+    });
+    return genreLabels.map(label=>totals[label]||0);
+  };
+  const d2dGenre=genreTotals(d2dPaid,row=>num(fieldValue(row,['Net Unit Sales'])));
+  const kdpGenre=genreTotals(kdpPaid,row=>num(row._paidUnits??fieldValue(row,['Net Units Sold'])));
+  const revenueGenre=genreTotals(revenue.items,row=>row.usd);
+  const nzI=genreLabels.map((label,i)=>(d2dGenre[i]+kdpGenre[i]+revenueGenre[i])>0?i:-1).filter(i=>i>=0);
+  const labels=nzI.map(i=>genreLabels[i]);
+  const d2dGF=nzI.map(i=>d2dGenre[i]);
+  const kdpGF=nzI.map(i=>kdpGenre[i]);
+  const revenueGF=nzI.map(i=>revenueGenre[i]);
+  const mktU=groupSum(kdpPaid,row=>fieldValue(row,['Marketplace']),row=>num(row._paidUnits??fieldValue(row,['Net Units Sold']))).slice(0,8);
+  const kenpM=groupSum(kdpKenp,row=>fieldValue(row,['Marketplace']),kenpPages).slice(0,8);
+  const d2dCD=groupSum(d2dRows,row=>fieldValue(row,['Country']),row=>num(fieldValue(row,['Net Unit Sales']))).slice(0,8);
+  const d2dDD=groupSum(d2dRows,row=>fieldValue(row,['Distributor']),row=>num(fieldValue(row,['Net Unit Sales']))).slice(0,8);
+  const paidTitles={};
+  [...new Set([...Object.keys(d2dPaidByTitle),...Object.keys(kdpPaidByTitle),...Object.keys(revenueByTitle)])].forEach(title=>{
+    const d2d=d2dPaidByTitle[title]||0,kdp=kdpPaidByTitle[title]||0;
+    paidTitles[title]={d2d,kdp,paid:d2d+kdp,revenue:revenueByTitle[title]||0,plat:d2d&&kdp?'Both':d2d?'D2D':'KDP'};
+  });
+  const top20Paid=Object.entries(paidTitles).filter(([,data])=>data.paid>0).sort((a,b)=>b[1].paid-a[1].paid).slice(0,20);
+  const freeTitles={};
+  [...new Set([...Object.keys(d2dFreeTotals),...Object.keys(kdpFreeTotals)])].forEach(title=>{
+    const d2d=d2dFreeTotals[title]||0,kdp=kdpFreeTotals[title]||0;
+    freeTitles[title]={d2d,kdp,total:d2d+kdp};
+  });
+  const topFree=Object.entries(freeTitles).filter(([,data])=>data.total>0).sort((a,b)=>b[1].total-a[1].total).slice(0,20);
+  const topKenp=groupSum(kdpKenp,row=>fieldValue(row,['Title'])||'Untitled',kenpPages).slice(0,20);
 
-  const mktU=groupSum(kdpEbook,'Marketplace','Net Units Sold').slice(0,8);
-  const kenpM=groupSum(kdpKenp,'Marketplace','Kindle Edition Normalized Page (KENP) Read').slice(0,8);
-  const d2dCD=groupSum(d2dPaid,'Country','Net Unit Sales').slice(0,8);
-  const d2dDD=groupSum(d2dPaid,'Distributor','Net Unit Sales').slice(0,8);
-
-  function titleAgg(arr,vf){
-    const m={};
-    arr.forEach(r=>{const t=r['Title']||'Untitled';m[t]=(m[t]||0)+num(r[vf]);});
-    return Object.entries(m).sort((a,b)=>b[1]-a[1]);
-  }
-  const pD=titleAgg(d2dPaid,'Net Unit Sales');
-  const pK=titleAgg(kdpEbook,'Net Units Sold');
-  const pm={};
-  pD.forEach(([t,v])=>{pm[t]={paid:(pm[t]?.paid||0)+v,plat:'D2D'};});
-  pK.forEach(([t,v])=>{if(!pm[t])pm[t]={paid:0,plat:'KDP'};pm[t].paid+=v;pm[t].plat=pm[t].plat==='D2D'?'Both':'KDP';});
-  const top20Paid=Object.entries(pm).sort((a,b)=>b[1].paid-a[1].paid).slice(0,20);
-  const fm={};
-  kdpOrders.forEach(r=>{const t=r['Title']||'Untitled';const f=num(r['Free Units']);if(f>0)fm[t]=(fm[t]||0)+f;});
-  const topFree=Object.entries(fm).sort((a,b)=>b[1]-a[1]).slice(0,20);
-  const topKenp=titleAgg(kdpKenp,'Kindle Edition Normalized Page (KENP) Read').slice(0,20);
-
-  charts.forEach(c=>c.destroy()); charts=[];
-  const gc='rgba(0,0,0,0.06)', tc='#9a9490';
+  charts.forEach(chart=>chart.destroy()); charts=[];
+  const gc='rgba(0,0,0,0.06)',tc='#9a9490';
   const cc=['#2c5f8a','#1f7a60','#8a5c1e','#5c3d8f','#b84a2e','#2a6640','#7a3535','#4a6a8a'];
-
   charts.push(new Chart(document.getElementById('genreChart'),{type:'bar',
-    data:{labels:glF.map(l=>l.length>13?l.slice(0,11)+'…':l),datasets:[{label:'D2D',data:d2dGF,backgroundColor:'#1f7a60'},{label:'KDP',data:kdpGF,backgroundColor:'#2c5f8a'}]},
+    data:{labels:labels.map(label=>label.length>13?label.slice(0,11)+'…':label),datasets:[{label:'D2D paid',data:d2dGF,backgroundColor:'#1f7a60'},{label:'KDP paid',data:kdpGF,backgroundColor:'#2c5f8a'}]},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:tc,font:{size:11},boxWidth:10}}},scales:{x:{ticks:{color:tc,font:{size:10},maxRotation:35},grid:{color:gc}},y:{ticks:{color:tc,font:{size:10}},grid:{color:gc}}}}}));
-
   charts.push(new Chart(document.getElementById('revenueChart'),{type:'bar',
-    data:{labels:glF.map(l=>l.length>13?l.slice(0,11)+'…':l),datasets:[{label:'Royalty USD',data:kdpRF.map(v=>Math.round(v*100)/100),backgroundColor:'#8a5c1e'}]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{color:tc,font:{size:10},maxRotation:35},grid:{color:gc}},y:{ticks:{color:tc,font:{size:10},callback:v=>'$'+v},grid:{color:gc}}}}}));
-
+    data:{labels:labels.map(label=>label.length>13?label.slice(0,11)+'…':label),datasets:[{label:'Publisher revenue USD',data:revenueGF.map(value=>Math.round(value*100)/100),backgroundColor:'#8a5c1e'}]},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{color:tc,font:{size:10},maxRotation:35},grid:{color:gc}},y:{ticks:{color:tc,font:{size:10},callback:value=>'$'+value},grid:{color:gc}}}}}));
   charts.push(new Chart(document.getElementById('mktChart'),{type:'doughnut',
-    data:{labels:mktU.map(x=>x[0].replace('Amazon.','.amazon.')),datasets:[{data:mktU.map(x=>x[1]),backgroundColor:cc}]},
+    data:{labels:mktU.map(row=>String(row[0]).replace('Amazon.','.amazon.')),datasets:[{data:mktU.map(row=>row[1]),backgroundColor:cc}]},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{color:tc,font:{size:10},boxWidth:10}}}}}));
-
   charts.push(new Chart(document.getElementById('kenpMktChart'),{type:'doughnut',
-    data:{labels:kenpM.map(x=>x[0].replace('Amazon.','.amazon.')),datasets:[{data:kenpM.map(x=>Math.round(x[1])),backgroundColor:cc}]},
+    data:{labels:kenpM.map(row=>String(row[0]).replace('Amazon.','.amazon.')),datasets:[{data:kenpM.map(row=>Math.round(row[1])),backgroundColor:cc}]},
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'right',labels:{color:tc,font:{size:10},boxWidth:10}}}}}));
 
   const CN={US:'🇺🇸 United States',AE:'🇦🇪 UAE',IN:'🇮🇳 India',GB:'🇬🇧 UK',DE:'🇩🇪 Germany',CA:'🇨🇦 Canada',AU:'🇦🇺 Australia',NL:'🇳🇱 Netherlands',FR:'🇫🇷 France',JP:'🇯🇵 Japan',BR:'🇧🇷 Brazil',PL:'🇵🇱 Poland',IT:'🇮🇹 Italy',HK:'🇭🇰 Hong Kong',BE:'🇧🇪 Belgium',MX:'🇲🇽 Mexico',SE:'🇸🇪 Sweden',NO:'🇳🇴 Norway',CH:'🇨🇭 Switzerland',TR:'🇹🇷 Turkey',GR:'🇬🇷 Greece',IE:'🇮🇪 Ireland',LV:'🇱🇻 Latvia',UG:'🇺🇬 Uganda'};
-  function rl(id,data,color){
+  function renderRegions(id,data,color){
     const el=document.getElementById(id);el.innerHTML='';
     const max=data[0]?.[1]||1;
-    data.forEach(([k,v])=>{
+    data.forEach(([key,value])=>{
       const row=document.createElement('div');row.className='region-row';
-      row.innerHTML=`<span class="region-name">${CN[k]||k}</span><div class="region-track"><div class="region-fill" style="width:${Math.round(v/max*100)}%;background:${color}"></div></div><span class="region-num">${Math.round(v)}</span>`;
+      row.innerHTML=`<span class="region-name">${escapeHTML(CN[key]||key)}</span><div class="region-track"><div class="region-fill" style="width:${Math.round(value/max*100)}%;background:${color}"></div></div><span class="region-num">${Math.round(value)}</span>`;
       el.appendChild(row);
     });
     if(!data.length)el.innerHTML='<div style="color:var(--text3);font-size:13px;padding:6px 0">No data found</div>';
   }
-  rl('d2d-countries',d2dCD,'#2c5f8a');
-  rl('d2d-distributors',d2dDD,'#1f7a60');
-
+  renderRegions('d2d-countries',d2dCD,'#2c5f8a');
+  renderRegions('d2d-distributors',d2dDD,'#1f7a60');
   window._dashData={top20Paid,topFree,topKenp};
   showTable('paid');
 
-  const allDates=[...D2D.map(r=>r['Start Date']),...D2D.map(r=>r['End Date'])].filter(Boolean).sort();
+  const allDates=[...D2D.map(row=>fieldValue(row,['Start Date'])),...D2D.map(row=>fieldValue(row,['End Date']))].filter(Boolean).sort();
   if(allDates.length) document.getElementById('dash-period').textContent=`${allDates[0]}  →  ${allDates[allDates.length-1]}`;
-
   document.getElementById('upload-screen').style.display='none';
   document.getElementById('dashboard-screen').style.display='block';
 }
 
 // ══ TABLE ═══════════════════════════════════════════════
 function showTable(tab){
-  document.querySelectorAll('.tab-btn').forEach((b,i)=>b.classList.toggle('active',['paid','free','kenp'][i]===tab));
+  document.querySelectorAll('.tab-btn').forEach((button,index)=>button.classList.toggle('active',['paid','free','kenp'][index]===tab));
   const {top20Paid,topFree,topKenp}=window._dashData||{};
   const el=document.getElementById('table-container');
   if(tab==='paid'){
     if(!top20Paid?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No paid sales data found.</div>';return;}
     const max=top20Paid[0][1].paid;
-    el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Units</th></tr></thead><tbody>${
-      top20Paid.map(([t,d],i)=>`<tr><td>${i+1}</td><td class="title-cell">${t}<span class="platform-pill pill-${d.plat==='Both'?'both':d.plat.toLowerCase()}">${d.plat}</span></td><td><span class="genre-pill">${classifyGenre(t)}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(d.paid/max*56)}px;background:#2c5f8a"></span>${d.paid}</td></tr>`).join('')
+    el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Paid units (D2D / KDP / total)</th><th style="text-align:right">Revenue (USD)</th></tr></thead><tbody>${
+      top20Paid.map(([title,data],index)=>`<tr><td>${index+1}</td><td class="title-cell">${escapeHTML(title)}<span class="platform-pill pill-${data.plat==='Both'?'both':data.plat.toLowerCase()}">${data.plat}</span></td><td><span class="genre-pill">${escapeHTML(classifyGenre(title))}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(data.paid/max*56)}px;background:#2c5f8a"></span>${data.d2d} / ${data.kdp} / ${data.paid}</td><td class="num">$${data.revenue.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>`).join('')
     }</tbody></table>`;
   }else if(tab==='free'){
-    if(!topFree?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No free download data found. This comes from the KDP Orders Processed sheet.</div>';return;}
-    const max=topFree[0][1];
-    el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Free units</th></tr></thead><tbody>${
-      topFree.map(([t,v],i)=>`<tr><td>${i+1}</td><td class="title-cell">${t}<span class="free-badge">FREE</span></td><td><span class="genre-pill">${classifyGenre(t)}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(v/max*56)}px;background:#8a5c1e"></span>${v}</td></tr>`).join('')
+    if(!topFree?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No free download data found.</div>';return;}
+    const max=topFree[0][1].total;
+    el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Free units (D2D / KDP / total)</th></tr></thead><tbody>${
+      topFree.map(([title,data],index)=>`<tr><td>${index+1}</td><td class="title-cell">${escapeHTML(title)}<span class="free-badge">FREE</span></td><td><span class="genre-pill">${escapeHTML(classifyGenre(title))}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(data.total/max*56)}px;background:#8a5c1e"></span>${data.d2d} / ${data.kdp} / ${data.total}</td></tr>`).join('')
     }</tbody></table>`;
   }else if(tab==='kenp'){
     if(!topKenp?.length){el.innerHTML='<div style="padding:1rem;color:var(--text3);font-size:13px">No KENP data found.</div>';return;}
     const max=topKenp[0][1];
     el.innerHTML=`<table><thead><tr><th>#</th><th>Title</th><th>Genre</th><th style="text-align:right">Pages read</th></tr></thead><tbody>${
-      topKenp.map(([t,v],i)=>`<tr><td>${i+1}</td><td class="title-cell">${t}</td><td><span class="genre-pill">${classifyGenre(t)}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(v/max*56)}px;background:#5c3d8f"></span>${Math.round(v).toLocaleString()}</td></tr>`).join('')
+      topKenp.map(([title,value],index)=>`<tr><td>${index+1}</td><td class="title-cell">${escapeHTML(title)}</td><td><span class="genre-pill">${escapeHTML(classifyGenre(title))}</span></td><td class="num"><span class="bar-inline" style="width:${Math.round(value/max*56)}px;background:#5c3d8f"></span>${Math.round(value).toLocaleString()}</td></tr>`).join('')
     }</tbody></table>`;
   }
 }
@@ -551,11 +755,12 @@ async function exportPDF(){
 // ══ RESET ════════════════════════════════════════════════
 function resetDashboard(){
   Object.keys(fileStore).forEach(k=>delete fileStore[k]);
-  D2D=[]; KDP_EBOOK=[]; KDP_ORDERS=[]; KDP_KENP=[]; KDP_ORDERS_PLACED=[];
+  resetAnalysisData();
   charts.forEach(c=>c.destroy()); charts=[];
   document.getElementById('upload-screen').style.display='flex';
   document.getElementById('dashboard-screen').style.display='none';
   document.getElementById('error-area').innerHTML='';
+  document.getElementById('upload-error').innerHTML='';
   const btn=document.getElementById('analyseBtn');
   btn.disabled=false;
   btn.innerHTML='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Analyse &amp; Build Dashboard';
